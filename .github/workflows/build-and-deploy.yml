@@ -2,8 +2,9 @@ name: Build and Deploy 11ty Site
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +13,6 @@ permissions:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,8 +20,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '22'
+          cache: npm
 
       - name: Install dependencies
         run: npm ci
@@ -29,11 +29,22 @@ jobs:
       - name: Build 11ty site
         run: npm run build
 
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v3
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./_site
-          publish_branch: gh-pages
-          user_name: 'github-actions[bot]'
-          user_email: 'github-actions[bot]@users.noreply.github.com'
+      - name: Publish generated site to the primary gh-pages branch
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep the checkout's authenticated remote and its HTTP/HTTPS scheme.
+          # Forgejo mirrors gh-pages to GitHub, where Pages serves the result.
+          git fetch origin gh-pages:refs/remotes/origin/gh-pages
+          publish_dir="$(mktemp -d)"
+          git worktree add --detach "$publish_dir" origin/gh-pages
+          trap 'git worktree remove --force "$publish_dir"' EXIT
+          git -C "$publish_dir" rm -rf --ignore-unmatch .
+          cp -a _site/. "$publish_dir/"
+          touch "$publish_dir/.nojekyll"
+          git -C "$publish_dir" config user.name 'forgejo-actions[bot]'
+          git -C "$publish_dir" config user.email 'forgejo-actions@users.noreply.local'
+          git -C "$publish_dir" add -A
+          git -C "$publish_dir" commit --allow-empty -m "Deploy $GITHUB_SHA"
+          git -C "$publish_dir" push origin HEAD:refs/heads/gh-pages
